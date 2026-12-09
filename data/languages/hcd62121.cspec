@@ -6,12 +6,157 @@
   <global>
     <range space="ram"/>
     <range space="io"/>
+    <!-- The CPU has no register-based calling convention: the 128-byte
+         register file, the segment/size/flag registers and LAR are the
+         machine state.  Tagging them global stops the decompiler from
+         inventing in_Rxx parameters for every routine. -->
+    <register name="R00"/>
+    <register name="R01"/>
+    <register name="R02"/>
+    <register name="R03"/>
+    <register name="R04"/>
+    <register name="R05"/>
+    <register name="R06"/>
+    <register name="R07"/>
+    <register name="R08"/>
+    <register name="R09"/>
+    <register name="R0A"/>
+    <register name="R0B"/>
+    <register name="R0C"/>
+    <register name="R0D"/>
+    <register name="R0E"/>
+    <register name="R0F"/>
+    <register name="R10"/>
+    <register name="R11"/>
+    <register name="R12"/>
+    <register name="R13"/>
+    <register name="R14"/>
+    <register name="R15"/>
+    <register name="R16"/>
+    <register name="R17"/>
+    <register name="R18"/>
+    <register name="R19"/>
+    <register name="R1A"/>
+    <register name="R1B"/>
+    <register name="R1C"/>
+    <register name="R1D"/>
+    <register name="R1E"/>
+    <register name="R1F"/>
+    <register name="R20"/>
+    <register name="R21"/>
+    <register name="R22"/>
+    <register name="R23"/>
+    <register name="R24"/>
+    <register name="R25"/>
+    <register name="R26"/>
+    <register name="R27"/>
+    <register name="R28"/>
+    <register name="R29"/>
+    <register name="R2A"/>
+    <register name="R2B"/>
+    <register name="R2C"/>
+    <register name="R2D"/>
+    <register name="R2E"/>
+    <register name="R2F"/>
+    <register name="R30"/>
+    <register name="R31"/>
+    <register name="R32"/>
+    <register name="R33"/>
+    <register name="R34"/>
+    <register name="R35"/>
+    <register name="R36"/>
+    <register name="R37"/>
+    <register name="R38"/>
+    <register name="R39"/>
+    <register name="R3A"/>
+    <register name="R3B"/>
+    <register name="R3C"/>
+    <register name="R3D"/>
+    <register name="R3E"/>
+    <register name="R3F"/>
+    <register name="R40"/>
+    <register name="R41"/>
+    <register name="R42"/>
+    <register name="R43"/>
+    <register name="R44"/>
+    <register name="R45"/>
+    <register name="R46"/>
+    <register name="R47"/>
+    <register name="R48"/>
+    <register name="R49"/>
+    <register name="R4A"/>
+    <register name="R4B"/>
+    <register name="R4C"/>
+    <register name="R4D"/>
+    <register name="R4E"/>
+    <register name="R4F"/>
+    <register name="R50"/>
+    <register name="R51"/>
+    <register name="R52"/>
+    <register name="R53"/>
+    <register name="R54"/>
+    <register name="R55"/>
+    <register name="R56"/>
+    <register name="R57"/>
+    <register name="R58"/>
+    <register name="R59"/>
+    <register name="R5A"/>
+    <register name="R5B"/>
+    <register name="R5C"/>
+    <register name="R5D"/>
+    <register name="R5E"/>
+    <register name="R5F"/>
+    <register name="R60"/>
+    <register name="R61"/>
+    <register name="R62"/>
+    <register name="R63"/>
+    <register name="R64"/>
+    <register name="R65"/>
+    <register name="R66"/>
+    <register name="R67"/>
+    <register name="R68"/>
+    <register name="R69"/>
+    <register name="R6A"/>
+    <register name="R6B"/>
+    <register name="R6C"/>
+    <register name="R6D"/>
+    <register name="R6E"/>
+    <register name="R6F"/>
+    <register name="R70"/>
+    <register name="R71"/>
+    <register name="R72"/>
+    <register name="R73"/>
+    <register name="R74"/>
+    <register name="R75"/>
+    <register name="R76"/>
+    <register name="R77"/>
+    <register name="R78"/>
+    <register name="R79"/>
+    <register name="R7A"/>
+    <register name="R7B"/>
+    <register name="R7C"/>
+    <register name="R7D"/>
+    <register name="R7E"/>
+    <register name="R7F"/>
+    <register name="F"/>
+    <register name="DS"/>
+    <register name="SS"/>
+    <register name="CS"/>
+    <register name="DSIZE"/>
+    <register name="TIME"/>
+    <register name="LAR"/>
   </global>
 
-  <stackpointer register="SP" space="ram"/>
+  <stackpointer register="SP" space="ram" growth="negative"/>
+
+  <!-- push16 writes high at SP-1, low at SP, then SP -= 2, so after the push
+       the 16-bit return address is at SP+1..SP+2 (cf. 6502's offset 1). -->
+  <returnaddress>
+    <varnode space="stack" offset="1" size="2"/>
+  </returnaddress>
 
   <default_proto>
-      <prototype extrapop="unknown" stackshift="0" name="default">
+      <prototype extrapop="0" stackshift="0" name="default">
 	  <input />
 	  <output />
       <unaffected>

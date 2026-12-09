@@ -1,4 +1,10 @@
 # HCD62121 sleigh include file
+#
+# Maintained fork of qufb/HCD62121 for the CFX-9850GB Plus analysis.  The
+# p-code was checked against MAME's src/devices/cpu/hcd62121/hcd62121.cpp.
+# Divergences from upstream are listed in ../../README.md; the important ones
+# here are ldm (0xC4-0xC7) store/load direction, big-endian push/pop byte
+# order, reti popping CS, and one-byte DS/SS selectors in segment().
 
 # TODO: shifts should cross registers
 # TODO: implement adb + sbb
@@ -52,6 +58,7 @@ define token ins8 (8)
 
 define token ins16 (16)
     w_op_15 = (15,15)
+    w_op_12_15 = (12,15)
     w_mode_14 = (14,14)
     w_op_08_13 = (8,13)
     w_op_10_13 = (10,13)
@@ -140,8 +147,8 @@ attach variables [ w_mem_r8_00_06 ] [
 # Macros
 
 macro setZFlags(op1) {
-    $(ZH_flag) = op1 & 0xf0;
-    $(ZL_flag) = op1 & 0x0f;
+    $(ZH_flag) = (op1 & 0xf0) != 0;
+    $(ZL_flag) = (op1 & 0x0f) != 0;
     $(Z_flag)  = $(ZH_flag) & $(ZL_flag);
 }
 
@@ -150,9 +157,18 @@ macro setCFlags() {
     $(C_flag) = 0;
 }
 
-macro setAddFlags(op1, tmp_op1, tmp_op2) {
+macro setSubFlags(op1, old, op2) {
+    # Borrow and the low-nibble borrow (CL) for a subtraction.
     setZFlags(op1);
-    $(C_flag) = tmp_op1 < tmp_op2;
+    $(C_flag) = old < op2;
+    $(CL_flag) = (old & 0x0f) < (op2 & 0x0f);
+}
+
+macro setAddFlags(op1, old, op2) {
+    # Carry out and the low-nibble carry (CL) for an addition.
+    setZFlags(op1);
+    $(C_flag) = op1 < old;
+    $(CL_flag) = ((old & 0x0f) + (op2 & 0x0f)) > 0x0f;
 }
 
 macro ioWrite(addr,val) {
@@ -164,15 +180,23 @@ macro ioRead(addr,dest) {
 }
 
 macro push16(x) {
-    local stack_addr:4 = segment(SS,SP);
+    # MAME op_pushw: low byte at SP, high byte at SP-1, then SP -= 2.
+    # The machine is big-endian, so a 2-byte store at SP-1 places high:low.
+    # x is a 4-byte ram pointer here; keep only the low 16 bits (the IP that
+    # MAME pushes), or the store would clobber SP+1 and SP+2 as well.
+    local xv:4 = x;
+    local v:2 = xv:2;
+    local sa:4 = segment(SS, SP - 1);
+    *:2 sa = v;
     SP = SP - 2;
-    *:2 stack_addr = x;
 }
 
 macro pop16(x) {
-    local stack_addr:4 = segment(SS,SP);
-    x = *:2 stack_addr;
-    SP = SP + 2;
+    # MAME op_popw: SP++, high byte at SP, SP++, low byte at SP.
+    SP = SP + 1;
+    local sa:4 = segment(SS, SP);
+    x = *:2 sa;
+    SP = SP + 1;
 }
 
 macro shl_r(op1, op2) { *[register]:1 (&op1 + I) = *[register]:1 (&op1 + I) << op2; }
@@ -192,8 +216,8 @@ macro mov_r(op1, op2) { *[register]:1 (&op1 + I) = op2; }
 macro mov_m(op1, op2) { *:1 (op1 + zext(I)) = op2; }
 
 macro tst(op1, op2) {
-    $(ZH_flag) = op1 & op2 & 0xf0;
-    $(ZL_flag) = op1 & op2 & 0x0f;
+    $(ZH_flag) = (op1 & op2 & 0xf0) != 0;
+    $(ZL_flag) = (op1 & op2 & 0x0f) != 0;
     $(Z_flag)  = $(ZH_flag) & $(ZL_flag);
     setCFlags();
 }
@@ -210,7 +234,7 @@ macro xor_m(op1, op2) {
 
 macro cmp(op1, op2) {
     local tmp = op1 - op2;
-    setAddFlags(tmp, op1, op2);
+    setSubFlags(tmp, op1, op2);
 }
 
 macro cmpadd(op1, op2) {
@@ -241,13 +265,13 @@ macro and_m(op1, op2) {
 macro sbb_r(op1, op2) {
     local tmp_op1 = *[register]:1 (&op1 + I);
     *[register]:1 (&op1 + I) = *[register]:1 (&op1 + I) - op2;
-    setAddFlags(*[register]:1 (&op1 + I), tmp_op1, op2);
+    setSubFlags(*[register]:1 (&op1 + I), tmp_op1, op2);
 }
 
 macro sub_r(op1, op2) {
     local tmp_op1 = *[register]:1 (&op1 + I);
     *[register]:1 (&op1 + I) = tmp_op1 - op2;
-    setAddFlags(*[register]:1 (&op1 + I), tmp_op1, op2);
+    setSubFlags(*[register]:1 (&op1 + I), tmp_op1, op2);
 }
 
 macro adb_r(op1, op2) {
@@ -265,13 +289,13 @@ macro add_r(op1, op2) {
 macro sbb_m(op1, op2) {
     local tmp_op1 = *:1 (op1 + zext(I));
     *:1 (op1 + zext(I)) = *:1 (op1 + zext(I)) - op2;
-    setAddFlags(*:1 (op1 + zext(I)), tmp_op1, op2);
+    setSubFlags(*:1 (op1 + zext(I)), tmp_op1, op2);
 }
 
 macro sub_m(op1, op2) {
     local tmp_op1 = *:1 (op1 + zext(I));
     *:1 (op1 + zext(I)) = *:1 (op1 + zext(I)) - op2;
-    setAddFlags(*:1 (op1 + zext(I)), tmp_op1, op2);
+    setSubFlags(*:1 (op1 + zext(I)), tmp_op1, op2);
 }
 
 macro adb_m(op1, op2) {
@@ -284,20 +308,6 @@ macro add_m(op1, op2) {
     local tmp_op1 = *:1 (op1 + zext(I));
     *:1 (op1 + zext(I)) = *:1 (op1 + zext(I)) + op2;
     setAddFlags(*:1 (op1 + zext(I)), tmp_op1, op2);
-}
-
-macro ld_rep(imm, pre_inc, post_inc, op1, op2) {
-    local i = imm;
-<cycle>
-    if (i == 0:1) goto <end>;
-    op1 = op1 + pre_inc;
-    local op1_addr:4 = segment(DS, op1);
-    local op2_addr:4 = zext(op2 + zext(i));
-    *:1 op1_addr = *:1 op2_addr;
-    op1 = op1 + post_inc;
-    i = i - 1:1;
-    goto <cycle>;
-<end>
 }
 
 macro swp(op1, op2) {
@@ -313,9 +323,9 @@ macro swp_r(op1, op2) {
 }
 
 # Operands
-op1_8: r8_00_06  is r8_00_06                 { export r8_00_06; }
-op2_8: r8_00_06  is op2_type=0b0 & r8_00_06  { export r8_00_06;  }
-op2_8: imm_00_06 is op2_type=0b1 & imm_00_06 { local tmp:1 = imm_00_06; export tmp; }
+# The ldm operand byte is an ins8 token: op_07 is its store/load flag,
+# r8_00_06 the register index, op_00_07 the full 8-bit immediate value.
+op2_imm8: op_00_07 is op_00_07 { local tmp:1 = op_00_07; export tmp; }
 
 w_mem: w_mem_r8_00_06 is w_mem_r8_00_06 {
     # Do not call segmentop, otherwise address reference is not added to disassembly...
@@ -329,7 +339,20 @@ w_op2i:  imm8     is w_type_07=0b1 ; imm8                    { local tmp:1 = imm
 
 # Absolute
 addr16:   imm16 is imm16 { local tmp:4 = ((inst_next >> 16) << 16) | zext(imm16:2); export tmp; }
-addr16r8: r8    is r8    { local tmp:4 = ((inst_next >> 16) << 16) | zext(r8); export tmp; }
+# jmp r8 takes the address from the register pair: the byte at (r8|0x40) is the
+# high half and the byte at ((r8-1)|0x40) or ((r8+1)|0x40) is the low half
+# (MAME's hcd62121.cpp, case 0x98).  The register file is at register-space
+# offsets 0x00..0x7f, so index it with &r8 rather than the register's value.
+addr16r8: r8    is r8    {
+    local idx:1 = &r8;
+    local b:1 = (idx >> 6) & 1;
+    local hi_idx:1 = (idx | 0x40) & 0x7f;
+    local lo_idx:1 = (((idx + 1) - (b * 2)) | 0x40) & 0x7f;
+    local hi:1 = *[register]:1 hi_idx;
+    local lo:1 = *[register]:1 lo_idx;
+    local tmp:4 = ((inst_next >> 16) << 16) | (zext(hi) << 8) | zext(lo);
+    export tmp;
+}
 addr16f:  offs  is imm8 ; imm16 [ offs = imm8 * 0x10000 + imm16; ] { CS = imm8; local tmp:4 = offs; export tmp; }
 
 cc: "ZH"  is flags_00_02=0x0 { c:1 = $(ZH_flag); export c; }
@@ -346,13 +369,13 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
 
 :^instruction is w_op_15=0b0 & w_rep_08_09=0b00 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=1;] { I=0; build instruction; }
 :^instruction is w_op_15=0b0 & w_rep_08_09=0b01 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=2;] { I=0; <i> if (I==2) goto inst_next; build instruction; I=I+1; goto <i>; }
-:^instruction is w_op_15=0b0 & w_rep_08_09=0b10 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=4;] { I=0; <i> if (I==4) goto inst_next; build instruction; I=I+1; goto <i>; }
-:^instruction is w_op_15=0b0 & w_rep_08_09=0b11 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=8;] { I=0; <i> if (I==8) goto inst_next; build instruction; I=I+1; goto <i>; }
+:^instruction is w_op_15=0b0 & w_rep_08_09=0b10 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=4;] { local n:1 = (DSIZE >> 4) + 1; I=0; <i> if (I==n) goto inst_next; build instruction; I=I+1; goto <i>; }
+:^instruction is w_op_15=0b0 & w_rep_08_09=0b11 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=8;] { local n:1 = (DSIZE & 0x0f) + 1; I=0; <i> if (I==n) goto inst_next; build instruction; I=I+1; goto <i>; }
 
-:^instruction is w_op_15=0b1 & w_op_10_13=0b0011 & w_rep_08_09=0b00 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=1;] { I=0; build instruction; }
-:^instruction is w_op_15=0b1 & w_op_10_13=0b0011 & w_rep_08_09=0b01 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=2;] { I=0; <i> if (I==2) goto inst_next; build instruction; I=I+1; goto <i>; }
-:^instruction is w_op_15=0b1 & w_op_10_13=0b0011 & w_rep_08_09=0b10 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=4;] { I=0; <i> if (I==4) goto inst_next; build instruction; I=I+1; goto <i>; }
-:^instruction is w_op_15=0b1 & w_op_10_13=0b0011 & w_rep_08_09=0b11 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=8;] { I=0; <i> if (I==8) goto inst_next; build instruction; I=I+1; goto <i>; }
+:^instruction is w_op_12_15=0b1100 & w_op_10_13=0b0011 & w_rep_08_09=0b00 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=1;] { I=0; build instruction; }
+:^instruction is w_op_12_15=0b1100 & w_op_10_13=0b0011 & w_rep_08_09=0b01 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=2;] { I=0; <i> if (I==2) goto inst_next; build instruction; I=I+1; goto <i>; }
+:^instruction is w_op_12_15=0b1100 & w_op_10_13=0b0011 & w_rep_08_09=0b10 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=4;] { local n:1 = (DSIZE >> 4) + 1; I=0; <i> if (I==n) goto inst_next; build instruction; I=I+1; goto <i>; }
+:^instruction is w_op_12_15=0b1100 & w_op_10_13=0b0011 & w_rep_08_09=0b11 & instruction & ctx_rep=0 [ctx_rep=1; ctx_n=8;] { local n:1 = (DSIZE & 0x0f) + 1; I=0; <i> if (I==n) goto inst_next; build instruction; I=I+1; goto <i>; }
 
 :^instruction is w_op_15=0b1 & instruction [ctx_rep=0;] { build instruction; }
 
@@ -454,28 +477,30 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
     call [addr16];
 }
 :ld [(LAR^"-"),(SP^"-")] is LAR & SP & op_00_07=0x8c {
-    local i = DSIZE + 1;
+    # DSIZE+1 is 1..256, so the counter must be 16-bit (0xFF+1 = 0x100).
+    local i:2 = zext(DSIZE) + 1;
 <cycle>
-    if (i == 0:1) goto <end>;
+    if (i == 0:2) goto <end>;
     local stack_addr:4 = segment(SS, SP);
     local data_addr:4 = segment(DS, LAR);
     *:1 data_addr = *:1 stack_addr;
     SP = SP - 1;
     LAR = LAR - 1;
-    i = i - 1:1;
+    i = i - 1;
     goto <cycle>;
 <end>
 }
 :ld [(LAR^"+"),(SP^"+")] is LAR & SP & op_00_07=0x8d {
-    local i = DSIZE + 1;
+    # DSIZE+1 is 1..256, so the counter must be 16-bit (0xFF+1 = 0x100).
+    local i:2 = zext(DSIZE) + 1;
 <cycle>
-    if (i == 0:1) goto <end>;
+    if (i == 0:2) goto <end>;
     local stack_addr:4 = segment(SS, SP);
     local data_addr:4 = segment(DS, LAR);
     *:1 data_addr = *:1 stack_addr;
     SP = SP + 1;
     LAR = LAR + 1;
-    i = i - 1:1;
+    i = i - 1;
     goto <cycle>;
 <end>
 }
@@ -490,6 +515,9 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
 }
 :reti is op_00_07=0x9e {
     pop16(IP);
+    SP = SP + 1;
+    local sptr:4 = segment(SS, SP);
+    CS = *:1 sptr;
     return [IP];
 }
 :ret is op_00_07=0x9f {
@@ -530,55 +558,733 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
 
 :ld^"#1" r8_00_06,imm8                      is op_00_07=0xc0 ; r8_00_06 ; imm8                            { r8_00_06 = imm8; }
 :ld^"#2" r8_00_06,imm8,imm8_2               is op_00_07=0xc1 ; r8_00_06 ; imm8 ; imm8_2                   { r8_00_06 = imm8; *[register]:1 (&r8_00_06 + 1:1) = imm8_2; }
-:ld^"#4" r8_00_06,imm8,imm8_2,imm8_3,imm8_4 is op_00_07=0xc2 ; r8_00_06 ; imm8 ; imm8_2 ; imm8_3 ; imm8_4 {
-    r8_00_06 = imm8;
-    *[register]:1 (&r8_00_06 + 1:1) = imm8_2;
-    *[register]:1 (&r8_00_06 + 2:1) = imm8_3;
-    *[register]:1 (&r8_00_06 + 3:1) = imm8_4;
+:ld^".q" r8_00_06,imm8 is op_00_07=0xc2 ; r8_00_06 ; imm8 {
+    # movq reg,i8: a variable-size immediate load, size = DSIZE high nibble + 1
+    # (MAME datasize()).  Only one immediate byte is encoded; the rest are
+    # zero-extended.  Not used by the CFX-9850GB Plus ROM.
+    local idx:1 = &r8_00_06;
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+    local v:1 = imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    local a:1 = (idx + (n - i)) & 0x7f;
+    *[register]:1 a = v;
+    v = 0:1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
 }
-:ld^"#8" r8_00_06,imm8,imm8_2,imm8_3,imm8_4,imm8_5,imm8_6,imm8_7,imm8_8 is op_00_07=0xc3 ; r8_00_06 ; imm8 ; imm8_2 ; imm8_3 ; imm8_4 ; imm8_5 ; imm8_6 ; imm8_7 ; imm8_8  {
-    r8_00_06 = imm8;
-    *[register]:1 (&r8_00_06 + 1:1) = imm8_2;
-    *[register]:1 (&r8_00_06 + 2:1) = imm8_3;
-    *[register]:1 (&r8_00_06 + 3:1) = imm8_4;
-    *[register]:1 (&r8_00_06 + 4:1) = imm8_5;
-    *[register]:1 (&r8_00_06 + 5:1) = imm8_6;
-    *[register]:1 (&r8_00_06 + 6:1) = imm8_7;
-    *[register]:1 (&r8_00_06 + 7:1) = imm8_8;
+:ld^".t" r8_00_06,imm8 is op_00_07=0xc3 ; r8_00_06 ; imm8 {
+    # movt reg,i8: size = DSIZE low nibble + 1, zero-extended (see C2).
+    local idx:1 = &r8_00_06;
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+    local v:1 = imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    local a:1 = (idx + (n - i)) & 0x7f;
+    *[register]:1 a = v;
+    v = 0:1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
 }
-:ld (LAR),op2_8 is op_00_07=0xc4 ; op_00_07=0x00 ; LAR & op2_8 { ld_rep(1, 0, 1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc4 ; op_00_07=0x20 ; LAR & op2_8 { ld_rep(1, 1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc4 ; op_00_07=0x40 ; LAR & op2_8 { ld_rep(1, 0,-1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc4 ; op_00_07=0x60 ; LAR & op2_8 { ld_rep(1,-1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc5 ; op_00_07=0x00 ; LAR & op2_8 { ld_rep(2, 0, 1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc5 ; op_00_07=0x20 ; LAR & op2_8 { ld_rep(2, 1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc5 ; op_00_07=0x40 ; LAR & op2_8 { ld_rep(2, 0,-1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc5 ; op_00_07=0x60 ; LAR & op2_8 { ld_rep(2,-1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc6 ; op_00_07=0x00 ; LAR & op2_8 { ld_rep(3, 0, 1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc6 ; op_00_07=0x20 ; LAR & op2_8 { ld_rep(3, 1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc6 ; op_00_07=0x40 ; LAR & op2_8 { ld_rep(3, 0,-1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc6 ; op_00_07=0x60 ; LAR & op2_8 { ld_rep(3,-1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc7 ; op_00_07=0x00 ; LAR & op2_8 { ld_rep(4, 0, 1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc7 ; op_00_07=0x20 ; LAR & op2_8 { ld_rep(4, 1, 0,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc7 ; op_00_07=0x40 ; LAR & op2_8 { ld_rep(4, 0,-1,LAR,op2_8); }
-:ld (LAR),op2_8 is op_00_07=0xc7 ; op_00_07=0x60 ; LAR & op2_8 { ld_rep(4,-1, 0,LAR,op2_8); }
-:ld op1_8,(LAR) is op_00_07=0xc4 ; op_00_07=0x80 ; LAR & op1_8 { ld_rep(1, 0, 1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc4 ; op_00_07=0xa0 ; LAR & op1_8 { ld_rep(1, 1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc4 ; op_00_07=0xc0 ; LAR & op1_8 { ld_rep(1, 0,-1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc4 ; op_00_07=0xe0 ; LAR & op1_8 { ld_rep(1,-1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc5 ; op_00_07=0x80 ; LAR & op1_8 { ld_rep(2, 0, 1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc5 ; op_00_07=0xa0 ; LAR & op1_8 { ld_rep(2, 1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc5 ; op_00_07=0xc0 ; LAR & op1_8 { ld_rep(2, 0,-1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc5 ; op_00_07=0xe0 ; LAR & op1_8 { ld_rep(2,-1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc6 ; op_00_07=0x80 ; LAR & op1_8 { ld_rep(3, 0, 1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc6 ; op_00_07=0xa0 ; LAR & op1_8 { ld_rep(3, 1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc6 ; op_00_07=0xc0 ; LAR & op1_8 { ld_rep(3, 0,-1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc6 ; op_00_07=0xe0 ; LAR & op1_8 { ld_rep(3,-1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc7 ; op_00_07=0x80 ; LAR & op1_8 { ld_rep(4, 0, 1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc7 ; op_00_07=0xa0 ; LAR & op1_8 { ld_rep(4, 1, 0,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc7 ; op_00_07=0xc0 ; LAR & op1_8 { ld_rep(4, 0,-1,op1_8,LAR); }
-:ld op1_8,(LAR) is op_00_07=0xc7 ; op_00_07=0xe0 ; LAR & op1_8 { ld_rep(4,-1, 0,op1_8,LAR); }
-
+# ldm (C4-C7): MAME case 0xC4..0xC7.
+#   byte 1 (arg1): bit 7 = source is an immediate; bits 5-6 = pre/post-inc
+#                  mode (0,1,-1,0 / 1,0,0,-1 / 0,-1,0,1 / -1,0,1,0)
+#   byte 2 (arg2): bit 7 = store when arg1 bit 7 is clear; otherwise the
+#                  immediate value; bits 0-6 are the register index.
+# The 48 constructors below are the 4 sizes x 8 modes x {store,load,imm}.
+# An immediate store writes arg2 then zero for the remaining bytes.
+:ld "(LAR)",r8_00_06 is op_00_07=0xc4 ; op_00_07=0x00 ; op_07=1 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc4 ; op_00_07=0x00 ; op_07=0 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc4 ; op_00_07=0x20 ; op_07=1 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc4 ; op_00_07=0x20 ; op_07=0 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc4 ; op_00_07=0x40 ; op_07=1 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc4 ; op_00_07=0x40 ; op_07=0 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc4 ; op_00_07=0x60 ; op_07=1 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc4 ; op_00_07=0x60 ; op_07=0 & r8_00_06 {
+    local n:1 = 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc4 ; op_00_07=0x80 ; op2_imm8 {
+    local n:1 = 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc4 ; op_00_07=0xa0 ; op2_imm8 {
+    local n:1 = 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc4 ; op_00_07=0xc0 ; op2_imm8 {
+    local n:1 = 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc4 ; op_00_07=0xe0 ; op2_imm8 {
+    local n:1 = 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc5 ; op_00_07=0x00 ; op_07=1 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc5 ; op_00_07=0x00 ; op_07=0 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc5 ; op_00_07=0x20 ; op_07=1 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc5 ; op_00_07=0x20 ; op_07=0 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc5 ; op_00_07=0x40 ; op_07=1 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc5 ; op_00_07=0x40 ; op_07=0 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc5 ; op_00_07=0x60 ; op_07=1 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc5 ; op_00_07=0x60 ; op_07=0 & r8_00_06 {
+    local n:1 = 2;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc5 ; op_00_07=0x80 ; op2_imm8 {
+    local n:1 = 2;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc5 ; op_00_07=0xa0 ; op2_imm8 {
+    local n:1 = 2;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc5 ; op_00_07=0xc0 ; op2_imm8 {
+    local n:1 = 2;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc5 ; op_00_07=0xe0 ; op2_imm8 {
+    local n:1 = 2;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc6 ; op_00_07=0x00 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc6 ; op_00_07=0x00 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc6 ; op_00_07=0x20 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc6 ; op_00_07=0x20 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc6 ; op_00_07=0x40 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc6 ; op_00_07=0x40 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc6 ; op_00_07=0x60 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc6 ; op_00_07=0x60 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc6 ; op_00_07=0x80 ; op2_imm8 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc6 ; op_00_07=0xa0 ; op2_imm8 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc6 ; op_00_07=0xc0 ; op2_imm8 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc6 ; op_00_07=0xe0 ; op2_imm8 {
+    local n:1 = (DSIZE >> 4) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc7 ; op_00_07=0x00 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc7 ; op_00_07=0x00 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc7 ; op_00_07=0x20 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc7 ; op_00_07=0x20 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc7 ; op_00_07=0x40 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc7 ; op_00_07=0x40 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",r8_00_06 is op_00_07=0xc7 ; op_00_07=0x60 ; op_07=1 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *:1 dptr = *[register]:1 rptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld r8_00_06,"(LAR)" is op_00_07=0xc7 ; op_00_07=0x60 ; op_07=0 & r8_00_06 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local sptr:4 = segment(DS, LAR);
+    local rptr:1 = (&r8_00_06 + (n - i)) & 0x7f;
+    *[register]:1 rptr = *:1 sptr;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc7 ; op_00_07=0x80 ; op2_imm8 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc7 ; op_00_07=0xa0 ; op2_imm8 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc7 ; op_00_07=0xc0 ; op2_imm8 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + 0;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + -1;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
+:ld "(LAR)",op2_imm8 is op_00_07=0xc7 ; op_00_07=0xe0 ; op2_imm8 {
+    local n:1 = (DSIZE & 0x0f) + 1;
+    local i:1 = n;
+    local v:1 = op2_imm8;
+<cycle>
+    if (i == 0:1) goto <end>;
+    LAR = LAR + -1;
+    local dptr:4 = segment(DS, LAR);
+    *:1 dptr = v;
+    v = 0:1;
+    LAR = LAR + 0;
+    i = i - 1:1;
+    goto <cycle>;
+<end>
+}
 :swp^"#"^ctx_n w_op2r,w_r8_00_06 is (ctx_n & ctx_rep=1 & w_r8_00_06 & w_op_15=0b1 & w_mode_14=0b0 & w_op_10_13=0b0011) ... & w_op2r    { swp(w_op2r,*[register]:1 (&w_r8_00_06 + I)); }
 :swp^"#"^ctx_n w_op2r0,(w_mem)   is (ctx_n & ctx_rep=1 & w_mem & w_op_15=0b1 & w_mode_14=0b1 & w_op_10_13=0b0011) ... & w_op2r0        { swp(*[register]:1 (&w_op2r0 + I), *:1 (w_mem + zext(I))); }
 :swp^"#"^ctx_n (w_mem),w_op2r1   is (ctx_n & ctx_rep=1 & w_mem & w_op_15=0b1 & w_mode_14=0b1 & w_op_10_13=0b0011) ... & w_op2r1        { swp(*:1 (w_mem + zext(I)), *[register]:1 (&w_op2r1 + I)); }
@@ -589,14 +1295,28 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
 :ld DSIZE,imm8     is op_00_07=0xd3 & DSIZE; imm8     { DSIZE = imm8; }
 :ld SS,r8_00_06    is op_00_07=0xd4 & SS;    r8_00_06 { SS = r8_00_06; }
 :ld SS,imm8        is op_00_07=0xd5 & SS;    imm8     { SS = imm8; }
-:ld SP,r8_00_06    is op_00_07=0xd6 & SP;    r8_00_06 { SP = (zext(r8_00_06) << 8) | zext(*[register]:1 (&r8_00_06 + 1:1)); }
+:ld SP,r8_00_06 is op_00_07=0xd6 & SP; r8_00_06 {
+    # MAME: sp = rX | (r(X+1) << 8) -- register pairs are little-endian.
+    local idx:1 = &r8_00_06;
+    local hidx:1 = (idx + 1) & 0x7f;
+    local lo:1 = *[register]:1 idx;
+    local hi:1 = *[register]:1 hidx;
+    SP = (zext(hi) << 8) | zext(lo);
+}
 :ld SP,imm16       is op_00_07=0xd7 & SP;    imm16    { SP = imm16; }
 :ld F,r8_00_06     is op_00_07=0xd8 & F;     r8_00_06 { F = r8_00_06; }
 :ld F,imm8         is op_00_07=0xd9 & F;     imm8     { F = imm8; }
 :ld DS,r8_00_06    is op_00_07=0xdc & DS;    r8_00_06 { DS = r8_00_06; }
 :ld DS,imm8        is op_00_07=0xdd & DS;    imm8     { DS = imm8; }
-:ld LAR,r8_00_06   is op_00_07=0xde & LAR;   r8_00_06 { LAR = (zext(r8_00_06) << 8) | zext(*[register]:1 (&r8_00_06 + 1:1)); }
-:ld LAR,imm16      is op_00_07=0xdf & LAR;   imm16    { LAR = imm16; }
+:ld LAR,r8_00_06 is op_00_07=0xde & LAR; r8_00_06 {
+    # MAME: lar = rX | (r(X+1) << 8).
+    local idx:1 = &r8_00_06;
+    local hidx:1 = (idx + 1) & 0x7f;
+    local lo:1 = *[register]:1 idx;
+    local hi:1 = *[register]:1 hidx;
+    LAR = (zext(hi) << 8) | zext(lo);
+}
+:ld LAR,imm8       is op_00_07=0xdf & LAR;   imm8     { LAR = zext(imm8:1); }
 
 :ld r8_00_06,"IN0"     is op_00_07=0xe0;             r8_00_06 { ioRead($(IN0):1, r8_00_06); }
 :ld r8_00_06,"OPT"     is op_00_07=0xe1;             r8_00_06 { ioRead($(OPT):1, r8_00_06); }
@@ -605,9 +1325,36 @@ cc: "NZ"  is flags_00_02=0x7 { c:1 = $(Z_flag) == 0; export c; }
 :ld r8_00_06,F         is op_00_07=0xe4 & F;         r8_00_06 { r8_00_06 = F; }
 :ld r8_00_06,TIME      is op_00_07=0xe5 & TIME;      r8_00_06 { r8_00_06 = TIME; }
 :ld r8_00_06,"PORT"    is op_00_07=0xe6;             r8_00_06 { ioRead($(PORT):1, r8_00_06); }
-:ld r8_00_06,LAR       is op_00_07=0xe8 & LAR;       r8_00_06 { r8_00_06 = LAR(1); *[register]:1 (&r8_00_06 + 1:1) = LAR:1; }
-:ld r8_00_06,IP        is op_00_07=0xea & IP;        r8_00_06 { r8_00_06 = IP(1); *[register]:1 (&r8_00_06 + 1:1) = IP:1; }
-:ld r8_00_06,SP        is op_00_07=0xeb & SP;        r8_00_06 { r8_00_06 = SP(1); *[register]:1 (&r8_00_06 + 1:1) = SP:1; }
+:ld r8_00_06,LAR is op_00_07=0xe8 & LAR; r8_00_06 {
+    # MAME: low byte at rX, high byte at rX+1.
+    local idx:1 = &r8_00_06;
+    local hidx:1 = (idx + 1) & 0x7f;
+    local lo:1 = LAR:1;
+    local hi:1 = LAR(1);
+    *[register]:1 idx = lo;
+    *[register]:1 hidx = hi;
+}
+:ld r8_00_06,IP is op_00_07=0xea & IP; r8_00_06 {
+    # MAME loads m_ip after the operand byte, i.e. the next instruction.
+    local idx:1 = &r8_00_06;
+    local hidx:1 = (idx + 1) & 0x7f;
+    local v:4 = inst_next;
+    local v2:2 = v:2;
+    local lo:1 = v2:1;
+    local hi2:2 = v2 >> 8;
+    local hi:1 = hi2:1;
+    *[register]:1 idx = lo;
+    *[register]:1 hidx = hi;
+}
+:ld r8_00_06,SP is op_00_07=0xeb & SP; r8_00_06 {
+    # MAME: low byte at rX, high byte at rX+1.
+    local idx:1 = &r8_00_06;
+    local hidx:1 = (idx + 1) & 0x7f;
+    local lo:1 = SP:1;
+    local hi:1 = SP(1);
+    *[register]:1 idx = lo;
+    *[register]:1 hidx = hi;
+}
 :ld r8_00_06,DS        is op_00_07=0xed & DS;        r8_00_06 { r8_00_06 = DS; }
 :ld r8_00_06,CS        is op_00_07=0xee & CS;        r8_00_06 { r8_00_06 = CS; }
 :ld r8_00_06,SS        is op_00_07=0xef & SS;        r8_00_06 { r8_00_06 = SS; }
