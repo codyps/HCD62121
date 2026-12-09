@@ -1,0 +1,29 @@
+# Seeds and names for the CFX-9850G (512 KB) images.  The CPU's internal ROM
+# (segment 0) is the same binary as the GB Plus, so its seeds and names apply.
+# The calculator ROM is seeded from the reset path; names are added as the
+# image is analysed.
+#
+#   seed SEG:OFF
+#   SEG:OFF name comment
+#   data SEG:OFF [name]
+
+seed 0:017F
+0:017F test_menu                 service-test dispatch on the key code in r7F (0x54-0x5A: far jumps)
+0:0748 test_far_jump_table       jmpf E0/20/40/60/80/A0/C0:0000, selected by the key code
+0:0750 test_jump_ram             jmpf 40:0000: runs the battery-backed RAM image
+0:0754 test_jump_display         jmpf 60:0000: runs the display RAM
+
+seed 0:0062
+0:0062 cpu_self_test             the register/instruction self-test
+
+seed 0:1024
+0:1024 boot_check                IN0 wait, the segment-20 pattern compare, jmpf 20:0000
+# ---- The communication module (segment 22) ----------------------------------
+# The 9850G uses the same LINK menu shape as the GB Plus but at different
+# addresses: the dispatch loop reads a table at 22:0054 whose 13 little-endian
+# entries are offsets into segment 22.
+seed 22:002A
+22:002A link_dispatch            LINK mode dispatch: calls the console helpers, then jmps through 22:0054
+data 22:0054
+22:0054 link_menu_table          13 little-endian offsets into segment 22 for the LINK menu screens
+22:25A0 tx_byte                  sends one byte on PORT bit 4: start 0, 8 data bits LSB first, 2 stop bits

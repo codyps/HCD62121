@@ -1,0 +1,6 @@
+# Local analysis images and output
+/rom/
+/out/
+/out-*/
+__pycache__/
+*.pyc

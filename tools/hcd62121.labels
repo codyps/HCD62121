@@ -1,0 +1,136 @@
+# Names and seeds for the CFX-9850GB Plus ROM, read by tools/hcd62121_dis.py and
+# (through the entry file it writes) by the Ghidra project.  One entry a line:
+#
+#   SEG:OFF name comment          a function or data label
+#   seed SEG:OFF                  a function the analysis is to decode from
+#   assume SEG:OFF END            believe the sweep's routines in an address range
+#   data SEG:OFF [name]           a data label: never disassemble it as code
+#
+# Everything here was read out of the ROM; where a name is a guess it ends in "?".
+
+# ---- The CPU's internal ROM (segment 0) -------------------------------------
+# Reset at 0:0000 (jmp 0014; the vectors at 0004/0008/000C/0010 jump to 0000),
+# the instruction self-tests, and the factory-test dispatcher at 017F.  The
+# dispatcher reads the raw keyboard byte at 0046; a non-zero, stable key code
+# dispatches at 018E to one of the tests, including the far jumps at 0748 that
+# start execution in segment E0/20/40/60/80/A0/C0:0000.  KI=0x56 jumps to
+# 40:0000 -- the backup image -- and KI=0x57 to 60:0000 (the display RAM, also
+# written by a long backup).  The code is selected by the raw KI value at boot,
+# not by the F6 + a b/c + AC/ON service-menu chord (that chord is checked later,
+# at 20:009B, and enters the main-ROM self-test).
+seed 0:017F
+0:017F test_menu                 factory-test dispatch on the key code in r7F (0x54-0x5A: far jumps)
+0:0748 test_far_jump_table       jmpf E0/20/40/60/80/A0/C0:0000, selected by the key code
+0:0750 test_jump_ram             jmpf 40:0000: runs the battery-backed RAM image
+0:0754 test_jump_display         jmpf 60:0000: runs the display RAM (40:F800, mirror 60:0000)
+seed 0:0062
+0:0062 cpu_self_test             the register/instruction self-test (ld IP r7C at 00D2)
+seed 0:0328
+0:0328 ram_register_test         loads the register file from 40:0000 and loops
+seed 0:036A
+0:036A ram_stack_test            SS=0x40, SP=0x008D, pushm loops (a stack in the written RAM)
+seed 0:1024
+0:1024 boot_check                IN0 wait, the segment-20 pattern compare, jmpf 20:0000
+
+# ---- The communication module (segment 22) ----------------------------------
+# What tells it apart: the CAS50 protocol constants (0x16 start, 0x13
+# established, 0x3A packet, 0x06 ack, 0x21 overwrite, 0x24 invalid), the type
+# strings "TXT\0" "FNC" "VAL" "IMG" "MEM" "END", and IN0 bit 2 / PORT bit 4.
+seed 22:0020
+22:0020 link_mode_entry            the LINK mode: clears its screen, dispatches through link_menu_table
+data 22:0061
+22:0061 link_menu_table            table of 16-bit offsets into segment 22 for the LINK menu's screens
+seed 22:0745
+22:0745 packet_dispatch            receives the 50-byte header (22:2D00) and dispatches on its 4-byte type
+data 22:07AF
+22:07AF packet_type_table          4-byte type records: TXT\0 FNC\x02 VAL\x04 IMG\x06 MEM\x08 END\x0A
+data 22:07CB
+22:07CB packet_handler_table       offsets of the handlers for those records
+seed 22:07E3
+22:07E3 packet_end                 END header: the batch is over
+seed 22:1610
+22:1610 packet_txt                 receives a program file
+seed 22:177E
+22:177E packet_fnc                 receives function-memory (Y= data and flag bytes)
+seed 22:1A20
+22:1A20 packet_val                 receives list/matrix data: rows x columns 14-byte cells
+22:1B16 val_subtype                the two subtype bytes: 'C'/'R' and a size byte
+22:1B44 val_?                      (rows/cols bookkeeping, then a table at 22:1B8E)
+22:1F0B val_?                      list/matrix receive step
+seed 22:21F4
+22:21F4 packet_img                 receives picture data
+seed 22:2371
+22:2371 packet_mem                 G-Mem, DynaMem or backup (BU), by subtype
+22:2487 mem_subtype                reads the subtype: GM -> 0x10, DM -> 0x20, BU -> 0x40, and checks the name
+22:2522 mem_backup                 a backup: name GY358/GY359, flags, size consistency
+22:191F mem_check_size             free-memory check (a backup skips it)
+seed 22:258F
+22:258F mem_set_ptr                for a backup: the receive pointer becomes 40:0000 (22:0F43)
+22:0F43 backup_ptr_zero           ld#2 r7C,0x0000: the backup's receive pointer
+22:0F5C dyna_ptr                   DynaMem's console operation (r12 = 4)
+seed 22:1673
+22:1673 packet_recv_data           receives the data part of a file and acks it
+
+seed 22:25C0
+22:25C0 tx_byte                    sends one byte on PORT bit 4: start 0, 8 data bits LSB first, 2 stop bits
+22:25EC tx_packet                  sends 0x3A, the 4-byte size, the data and the negated byte-sum checksum
+seed 22:2655
+22:2655 rx_packet_flags            receives a packet; the variant the data parts use
+seed 22:2662
+22:2662 rx_packet                  receives one packet: r0A/r0B count, r0D/r0F pointer, checksum in r19
+seed 22:2768
+22:2768 rx_byte                    receives one byte on IN0 bit 2: samples three times, LSB first
+seed 22:26E8
+22:26E8 kbd_poll                   one look at the keyboard (KI), 3 tries
+22:26FE kbd_wait                   looks at the keyboard until a key or a count runs out
+seed 22:291F
+22:291F bit_delay                  the delay in the serial bit time
+22:293A bit_time                   one serial bit time (calls 22:291F)
+seed 22:2BC6
+22:2BC6 port_rx_mode               PORT &= 0x4F: receive mode on the 3-pin port
+22:2BD8 port_rx_enable             PORT |= 0x80
+22:2BE0 port_rx_disable            PORT &= 0x7F
+seed 22:2BE8
+22:2BE8 link_power_on              RAM 40:02A0 = 1 and the link's first exchange
+seed 22:2D00
+22:2D00 rx_header                  receives the 50-byte header into the buffer at r0D/r0F
+seed 22:2D19
+22:2D19 rx_ack_1byte               receives a one-byte answer packet (flags 0x00)
+seed 22:2D2A
+22:2D2A rx_ack_1byte_b             receives a one-byte answer packet (flags 0x30)
+seed 22:2DB8
+22:2DB8 tx_nak_0x22                sends 0x22 (transfer error)
+seed 22:2DA0
+22:2DA0 link_error                 the LINK mode's error exit
+seed 22:2F27
+22:2F27 delay                      busy delay (0x1E8 loop)
+seed 22:2F3C
+22:2F3C timeout_long               the receive timeouts, 32-bit in r68/r6A
+22:2F45 timeout_1                  the receive timeouts
+22:2F4E timeout_2                  the receive timeouts
+22:2F57 timeout_3                  the receive timeouts
+22:2F60 timeout_4                  the receive timeouts
+22:2F69 timeout_5                  the receive timeouts
+seed 22:2F99
+22:2F95 console_reset              resets the console's operation and argument (r10 = r12 = 0)
+22:2F99 console                    calls the console routine (20:11DF) with operation r10 and argument r12
+22:2FA0 console_30                 operation 0x30 (advance the console pointer)
+22:2FA7 console_31                 operation 0x31
+22:2F82 console_fill               fills 0x30 bytes of the console buffer with 0xFF
+22:2FFC console_read4              reads a 4-byte field of the console buffer into r40-r43
+22:2FED console_write4             writes r40-r43 into the console buffer
+22:2FE2 read_word                  reads a 2-byte field into r40:r41 (the subtype)
+
+# ---- Segment 23 helpers ------------------------------------------------------
+seed 23:426C
+23:426C f_set_4                   loads F with 4 and returns; the tail target of several flag tests
+
+# ---- The state the LINK mode keeps in RAM -----------------------------------
+# 40:0063: 12 bytes cleared at the start of each received packet
+# 40:02A0: link flags (1 = powered; 0x40 = ...)
+# 40:00A2: the console/text buffer the header is read from
+
+# ---- The MEM restore body reached through the 26:27D4 gate -------------------
+seed 20:27D4
+20:27D4 mem_restore_body         the backup restore body (the 26:27D4 gate lands at 20:27E1)
+seed 20:27E1
