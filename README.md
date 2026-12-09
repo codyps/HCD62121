@@ -47,6 +47,12 @@ that copies this directory into the bundled Ghidra
 (`Ghidra/Processors/HCD62121`) and runs `SleighCompile`.  The analysis that
 uses it is described in the same directory's `README.md`.
 
+The analysis tools that go with this module — the `hcd62121_dis.py`
+disassembler/flow walker, the seed/name files and the `Cfx9850Rom.java`
+headless seed/fixup/export script — are in that calc-link directory.  This
+published fork also carries copies under `tools/` and `ghidra_scripts/`; see
+[`tools/README.md`](https://github.com/codyps/HCD62121/blob/main/tools/README.md).
+
 Known limits (kept from upstream, documented rather than hidden): the `q`/`t`
 and `ldm` `C6`/`C7` byte counts are read from `DSIZE` at run time, but the
 mnemonic still prints the encoding class (`#4`/`#8`) because Sleigh cannot
