@@ -81,3 +81,12 @@ analyzeHeadless <project> <name> \
 
 The `decomp` export includes the assembly listing for any routine that the
 native decompiler cannot handle, so a failed routine is still readable.
+
+## Cross-segment analyzer
+
+The module also ships `hcd62121.Hcd62121SegmentFixupAnalyzer` in
+`src/main/java`. `Build-HCD62121.ps1` compiles it into `lib/HCD62121.jar`, and
+Ghidra runs it automatically just before function creation. It performs the
+same link fixup as `Cfx9850Rom.java fixup`, so the headless `fixup` step is
+only needed for existing projects or a repeat pass. Disable it under
+Analysis -> Options if a project needs the old flow.

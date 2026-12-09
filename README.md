@@ -44,8 +44,20 @@ kept as-is where it agrees with MAME; the p-code was repaired.
 Build/install it with the CFX-9850 analysis's `Install-HCD62121.cmd`
 ([calc-link](https://github.com/codyps/calc-link/tree/master/ti-link/references/casio-9850));
 that copies this directory into the bundled Ghidra
-(`Ghidra/Processors/HCD62121`) and runs `SleighCompile`.  The analysis that
+(`Ghidra/Processors/HCD62121`), builds the Java analyzer with
+`Build-HCD62121.ps1` (or Gradle), and runs `SleighCompile`.  The analysis that
 uses it is described in the same directory's `README.md`.
+
+### Cross-segment analyzer
+
+`src/main/java/hcd62121/Hcd62121SegmentFixupAnalyzer.java` is an instruction
+analyzer that runs just before function creation.  It finds every `ld CS,nn`,
+links the following `call`/`jmp`/`ret`/`reti` to `(segment << 16) |
+(offset + 2)` in the new segment, disassembles there, and creates functions for
+call targets.  This is the same correction as `Cfx9850Rom.java`'s `fixup`
+mode, now part of normal analysis.  The script mode remains for headless runs
+and for re-running the pass on an existing project.  Disable it in
+Analysis -> Options if a project needs the old flow.
 
 The analysis tools that go with this module — the `hcd62121_dis.py`
 disassembler/flow walker, the seed/name files and the `Cfx9850Rom.java`

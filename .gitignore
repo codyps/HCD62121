@@ -3,6 +3,7 @@
 /build/
 /dist/
 /bin/
+/lib/
 .classpath
 .pydevproject
 .project
