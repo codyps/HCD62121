@@ -17,9 +17,11 @@ The "C" in HCD is used for [chip-on-board CPUs](https://www.hitachi.co.jp/New/cn
 ## This copy: a maintained fork
 
 This directory is a fork of [qufb/HCD62121](https://github.com/qufb/HCD62121)
-(MIT, see `LICENSE`), vendored so that the CFX-9850 analysis is reproducible.
-It is not a pristine upstream checkout: every change below is deliberate and
-was checked against MAME's `src/devices/cpu/hcd62121/hcd62121.cpp`.
+(MIT, see `LICENSE`), published as
+[codyps/HCD62121](https://github.com/codyps/HCD62121) and vendored here so that
+the CFX-9850 analysis is reproducible.  It is not a pristine upstream checkout:
+every change below is deliberate and was checked against MAME's
+`src/devices/cpu/hcd62121/hcd62121.cpp`.
 
 Upstream's own status note ("pcode needs to be fixed and adjusted to be more
 decompiler-friendly") is the reason for the fork.  The instruction *table* is
